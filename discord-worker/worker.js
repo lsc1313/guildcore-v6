@@ -129,10 +129,13 @@ function commands() {
 
 
 async function registerCommands(env, guildId) {
-  const res = await fetch(`https://discord.com/api/v10/applications/${APPLICATION_ID}/guilds/${guildId}/commands`, {
+  const base = `https://discord.com/api/v10/applications/${APPLICATION_ID}`;
+  const endpoint = guildId ? `${base}/guilds/${guildId}/commands` : `${base}/commands`;
+  const payload = guildId ? commands() : commands().map(c=>({...c,integration_types:[0],contexts:[0]}));
+  const res = await fetch(endpoint, {
     method: "PUT",
     headers: botHeaders(env),
-    body: JSON.stringify(commands())
+    body: JSON.stringify(payload)
   });
   if (!res.ok) throw new Error(`Discord 명령 등록 실패 ${res.status}: ${await res.text()}`);
   return res.json();
@@ -975,11 +978,19 @@ async function syncCurrentDiscordServer(env,discordGuildId){
 }
 
 
+async function requireApprovedAlliance(interaction,env,query) {
+  const permissions=BigInt(interaction.member?.permissions||"0");
+  if(!interaction.guild_id || !(permissions & (8n|DISCORD_PERMS.MANAGE_GUILD)))throw new Error("Discord 서버 관리자 또는 서버 관리 권한이 필요합니다.");
+  const data=await apiCall(env,interaction.guild_id,"discord_alliance_list",{});
+  const approved=(data.alliances||[]).find(a=>String(a.discord_server_id||"")===String(interaction.guild_id) && [String(a.alliance_id),String(a.alliance_name)].some(v=>v.toLowerCase()===String(query||"").trim().toLowerCase()));
+  if(!approved)throw new Error("GuildCore 웹에서 발급한 연합 전용 초대 링크로 봇을 연결하세요.");
+  return approved.alliance_id;
+}
 async function runInitialSetup(interaction, env) {
-  await requireManager(interaction, env);
   const discordGuildId=interaction.guild_id,query=String(getOption(interaction,"연합")||"").trim();
   if(!query)throw new Error("연결할 연합을 선택하세요.");
-  const bound=await apiCall(env,discordGuildId,"discord_bind_alliance",{query});
+  const approved=await requireApprovedAlliance(interaction,env,query);
+  const bound=await apiCall(env,discordGuildId,"discord_bind_alliance",{query:approved});
   try{await caches.default.delete(new Request(`https://guildcore.cache/config:${discordGuildId}`));}catch(_){}
   const config=await apiCall(env,discordGuildId,"config");
   const synced=await withDiscordSyncLock_(discordGuildId,()=>syncGuildCoreStructure(env,discordGuildId,config,{sendWelcome:true,forceMemberRoles:true}));
@@ -1409,8 +1420,8 @@ async function handleCommandAsync(interaction, env) {
   const hhmm = v => v ? String(v).slice(-5) : "-";
 
   if (name === "서버연결") {
-    await requireManager(interaction, env);
-    const r = await apiCall(env, discordGuildId, "discord_bind_alliance", {query:getOption(interaction,"연합")});
+    const approved=await requireApprovedAlliance(interaction,env,getOption(interaction,"연합"));
+    const r = await apiCall(env, discordGuildId, "discord_bind_alliance", {query:approved});
     try{await caches.default.delete(new Request(`https://guildcore.cache/config:${discordGuildId}`));}catch(_){}
     await clearBossCache();
     await cachePut(`config:${discordGuildId}`, await apiCall(env,discordGuildId,"config"),120);
@@ -1616,7 +1627,7 @@ async function autocomplete(interaction, env) {
   if(!focused)return {type:8,data:{choices:[]}};
   const q=String(focused.value||"").toLowerCase();
   if(focused.name==="연합"){
-    try{const data=await apiCall(env,discordGuildId,"discord_alliance_list",{}),rows=(data.alliances||[]).filter(a=>!q||String(a.alliance_name||"").toLowerCase().includes(q)||String(a.alliance_id||"").toLowerCase().includes(q));return {type:8,data:{choices:rows.slice(0,25).map(a=>({name:`${a.alliance_name} (${a.alliance_id})`,value:a.alliance_id}))}}}catch{return {type:8,data:{choices:[]}}}
+    try{const p=BigInt(interaction.member?.permissions||"0");if(!discordGuildId||!(p&(8n|DISCORD_PERMS.MANAGE_GUILD)))return {type:8,data:{choices:[]}};const data=await apiCall(env,discordGuildId,"discord_alliance_list",{}),rows=(data.alliances||[]).filter(a=>String(a.discord_server_id||"")===String(discordGuildId)).filter(a=>!q||String(a.alliance_name||"").toLowerCase().includes(q)||String(a.alliance_id||"").toLowerCase().includes(q));return {type:8,data:{choices:rows.slice(0,25).map(a=>({name:`${a.alliance_name} (${a.alliance_id})`,value:a.alliance_id}))}}}catch{return {type:8,data:{choices:[]}}}
   }
   if(focused.name==="서버"){
     try{const data=await apiCall(env,discordGuildId,"servers",{}),rows=(data.servers||[]).filter(s=>!q||String(s.server_name||"").toLowerCase().includes(q));return {type:8,data:{choices:rows.slice(0,25).map(s=>({name:s.server_name,value:s.server_id}))}}}catch{return {type:8,data:{choices:[]}}}
@@ -1730,8 +1741,9 @@ export default {
     if (request.method === "GET" && url.pathname === "/register-commands") {
       try {
         const discordGuildId = env.DISCORD_SERVER_ID || BOOTSTRAP_GUILD_ID;
+        const global = await registerCommands(env);
         const cmds = await registerCommands(env, discordGuildId);
-        return Response.json({ ok:true, commands:cmds.map(c=>c.name) });
+        return Response.json({ ok:true, global_commands:global.map(c=>c.name), commands:cmds.map(c=>c.name) });
       } catch (e) {
         return Response.json({ ok:false, error:e.message }, { status:500 });
       }
