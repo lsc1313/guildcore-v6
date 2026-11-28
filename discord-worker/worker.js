@@ -983,7 +983,7 @@ async function requireApprovedAlliance(interaction,env,query) {
   if(!interaction.guild_id || !(permissions & (8n|DISCORD_PERMS.MANAGE_GUILD)))throw new Error("Discord 서버 관리자 또는 서버 관리 권한이 필요합니다.");
   const data=await apiCall(env,interaction.guild_id,"discord_alliance_list",{});
   const approved=(data.alliances||[]).find(a=>String(a.discord_server_id||"")===String(interaction.guild_id) && [String(a.alliance_id),String(a.alliance_name)].some(v=>v.toLowerCase()===String(query||"").trim().toLowerCase()));
-  if(!approved)throw new Error("웹 최고관리자 메뉴에서 디코 설치 승인을 먼저 진행하세요.");
+  if(!approved)throw new Error("GuildCore 웹에서 발급한 연합 전용 초대 링크로 봇을 연결하세요.");
   return approved.alliance_id;
 }
 async function runInitialSetup(interaction, env) {
