@@ -18,10 +18,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Check Discord Worker syntax
+        run: node --check discord-worker/worker.js
+
       - name: Deploy Discord Worker
+        id: deploy
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: "4"
           command: deploy --config discord-worker/wrangler.jsonc
+
+      - name: Register global Discord commands
+        env:
+          WORKER_URL: ${{ steps.deploy.outputs.deployment-url }}
+        run: |
+          test -n "$WORKER_URL"
+          curl --fail-with-body --retry 4 --retry-delay 5 --max-time 60 "${WORKER_URL%/}/register-commands" | tee /tmp/guildcore-commands.json
+          jq -e '.ok == true and (.global_commands | index("초기설정") != null)' /tmp/guildcore-commands.json
